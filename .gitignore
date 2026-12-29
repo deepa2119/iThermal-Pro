@@ -1,0 +1,10 @@
+build/
+Core/.build/
+*.xcodeproj/
+.DS_Store
+*.ipa
+*.mobileprovision
+*.p12
+*.p8
+
+__pycache__/

@@ -25,9 +25,9 @@ enum GPUWorkload {
             output[index] = x;
         }
         """
-        guard let library = try? device.makeLibrary(source: source, options: nil),
+        guard let library = try? await device.makeLibrary(source: source, options: nil),
               let function = library.makeFunction(name: "thermalWork"),
-              let pipeline = try? device.makeComputePipelineState(function: function) else {
+              let pipeline = try? await device.makeComputePipelineState(function: function) else {
             return fail("Metal shader compilation failed")
         }
         let deadline = start + Double(seconds)

@@ -1,7 +1,7 @@
 import Foundation
 
 public enum SensorKind: String, Codable, Sendable {
-    case cpu, battery, other
+    case cpu, gpu, battery, pmu, charger, storage, haptic, calibration, other
 }
 
 public struct Sensor: Identifiable, Codable, Sendable, Equatable {
@@ -27,19 +27,21 @@ public enum SensorRules {
 
     public static func classify(_ name: String) -> SensorKind {
         let words = Set(name.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
+        if !words.isDisjoint(with: ["tcal", "calibration"]) { return .calibration }
+        if words.contains("pmu") || words.contains("pmu2") { return .pmu }
+        if words.contains("charger") || words.contains("charging") { return .charger }
+        if words.contains("nand") || words.contains("storage") { return .storage }
+        if name.lowercased().contains("haptic") { return .haptic }
         if words.contains("battery") || words.contains("gasgauge") ||
-            (words.contains("gas") && words.contains("gauge")) {
-            // A calibration channel is not a cell temperature.
-            if words.contains("tcal") || words.contains("calibration") { return .other }
-            return .battery
-        }
-        if !words.isDisjoint(with: ["cpu", "pacc", "eacc"]) &&
-            words.isDisjoint(with: ["gpu", "skin", "pmu", "battery", "charger"]) { return .cpu }
+            (words.contains("gas") && words.contains("gauge")) { return .battery }
+        if words.contains("skin") || words.contains("ambient") { return .other }
+        if !words.isDisjoint(with: ["cpu", "pacc", "eacc"]) && !words.contains("gpu") { return .cpu }
+        if words.contains("gpu") && words.isDisjoint(with: ["cpu", "pacc", "eacc"]) { return .gpu }
         return .other
     }
 
-    public static func hid(id: String, name: String, key: String, raw: Double?) -> Sensor {
-        Sensor(id: id, name: name, key: key, source: "HID temperature event", raw: raw.map { String($0) } ?? "no event",
+    public static func hid(id: String, name: String, key: String, raw: Double?, source: String = "HID temperature event") -> Sensor {
+        Sensor(id: id, name: name, key: key, source: source, raw: raw.map { String($0) } ?? "no event",
                celsius: plausible(raw), kind: classify(name))
     }
 

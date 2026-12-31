@@ -1,6 +1,6 @@
-# iThermal Pro 1.0.0 — native iPhone sensor probe
+# iThermal Pro 2.0.0 — native iPhone hardware monitor
 
-**Status: experimental source release. No compiled IPA is bundled.** The source targets iOS 17+ and uses SwiftUI, Swift Charts, and a minimal Objective-C bridge. The GitHub Actions workflow builds an unsigned arm64 device IPA; Windows Sideloadly supplies the signature. No physical Mac, paid SDK, jailbreak, privileged entitlements, or Apple credentials in the repository are intended. The app has no networking or analytics.
+**Status: experimental v2 source. A successful v1 device test established HID and battery candidates, not CPU/GPU readings.** The source targets iOS 17+ and uses SwiftUI, Swift Charts, and a minimal Objective-C bridge. The GitHub Actions workflow builds an unsigned arm64 device IPA; Windows Sideloadly supplies the signature. No physical Mac, paid SDK, jailbreak, privileged entitlements, or Apple credentials in the repository are intended. The app has no networking or analytics.
 
 ## What is implemented
 
@@ -10,7 +10,17 @@
 - Foreground sampling at 1/2/5/10 seconds (interval plus query time), pause/resume, optional keep-awake.
 - Last 300 samples plotted as points, so no fabricated interpolation; 3,600 samples retained in memory.
 - Cooler ON/OFF/unmarked experiment marker, min/max/mean over valid samples, CSV session and inventory export to Files.
-- No background monitoring, PiP overlay, charging wattage or automatic temperature-based shutdown in this first probe. These need separate hardware verification.
+- No background monitoring, PiP overlay or charging wattage. Only the optional CPU workload is stopped by the experimental guard; it does not control charging or iOS thermal protections.
+
+## v2 highlights
+
+- Named GPU, PMU, charger, storage and haptic channels; calibration channels excluded from hottest cards.
+- Expanded HID search plus registry service visibility diagnostics, opt-in. CPU/GPU remain unavailable unless explicitly labelled temperature events are returned.
+- Individual keyed channel history with duplicate-group handling and all-channel CSV export.
+- Controlled 15/30-second CPU workload with 1–4 workers and conservative automatic stop conditions.
+- Matched Cooler OFF/ON benchmark from genuine readings. Read [v2 research and device checklist](docs/V2-RESEARCH.md).
+- Existing bundle ID, iOS 17 target and unsigned arm64 packaging retained. Intel macOS runner retained from the verified v1 build.
+- From an existing checkout use GitHub Actions on the `ithermal-v2` branch; do not replace main until reviewed. Download the successful artifact and sign with the same Apple ID / bundle ID to update; export logs from v1 first.
 
 ## 1. Build the IPA in GitHub Actions (no Mac)
 
@@ -62,7 +72,7 @@ Open **Sensors**, wait a few seconds and export the inventory CSV. See [device t
 
 ## 4. Developer notes
 
-- Build on a macOS runner using Xcode 15+ and XcodeGen. CI uses macos-15; if GitHub retires that label, switch to a supported standard macOS image.
+- Build on a macOS runner using Xcode 15+ and XcodeGen. CI uses macos-15-intel; if GitHub retires that label, switch to a supported standard macOS image.
 - `swift test --package-path Core` exercises pure Swift rules; `python3 scripts/test_verify_ipa.py` tests package verification with synthetic ZIP fixtures, not a fabricated device build.
 - `bash scripts/build-ipa.sh` generates the Xcode project, compiles the real device target without signing, verifies arm64 iOS Mach-O and bundle structure, and emits the IPA/checksum.
 - Source only, not yet compiled or tested on physical iOS hardware. See [validation report](docs/VALIDATION.md).

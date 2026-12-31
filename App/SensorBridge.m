@@ -4,6 +4,7 @@
 #import <dlfcn.h>
 #import <math.h>
 #import <stdint.h>
+#import <mach/mach.h>
 
 #if !TARGET_OS_SIMULATOR
 typedef CFTypeRef (*CreateClient)(CFAllocatorRef);
@@ -72,7 +73,8 @@ NSDictionary<NSString *, id> *ITReadSensors(BOOL expanded) {
                         CFTypeRef service = CFArrayGetValueAtIndex(found, i);
                         if (!service) continue;
                         id nameObj = CFBridgingRelease(prop(service, CFSTR("Product")));
-                        NSString *name = [nameObj isKindOfClass:NSString.class] ? nameObj : @"Unnamed temperature service";
+                        BOOL named = [nameObj isKindOfClass:NSString.class] && [nameObj length] > 0;
+                        NSString *name = named ? nameObj : @"Unidentified HID service";
                         NSString *key = keyString(CFBridgingRelease(prop(service, CFSTR("LocationID"))));
                         id pageObj = CFBridgingRelease(prop(service, CFSTR("PrimaryUsagePage")));
                         id usageObj = CFBridgingRelease(prop(service, CFSTR("PrimaryUsage")));
@@ -81,12 +83,12 @@ NSDictionary<NSString *, id> *ITReadSensors(BOOL expanded) {
                         // The matching query is itself evidence for the known page in standard mode.
                         BOOL standard = !expanded || (page == 0xff00 && usage == 5);
                         NSString *lower = name.lowercaseString;
-                        BOOL label = [lower containsString:@"temperature"] || [lower containsString:@"temp"] ||
+                        BOOL label = named && ([lower containsString:@"temperature"] || [lower containsString:@"temp"] ||
                                      [lower containsString:@"thermal"] || [lower containsString:@"pacc"] ||
                                      [lower containsString:@"eacc"] || [lower containsString:@"gpu"] ||
-                                     [lower containsString:@"cpu"];
-                        if (expanded && (standard || label)) {
-                            [inventory addObject:[NSString stringWithFormat:@"%@ [%@] page=0x%X usage=0x%X", name,key,page,usage]];
+                                     [lower containsString:@"cpu"]);
+                        if (expanded) {
+                            [inventory addObject:[NSString stringWithFormat:@"%@ [%@] page=0x%X usage=0x%X (%@)", name,key,page,usage, standard ? @"standard match" : (label ? @"label candidate" : @"inventory only")]];
                         }
                         // Never interpret arbitrary power/input events as degrees. A nonstandard
                         // service must explicitly advertise a relevant label and a typed event.
@@ -151,5 +153,86 @@ NSDictionary<NSString *, id> *ITReadSensors(BOOL expanded) {
         result[@"inventory"] = @[];
     }
     return result;
+#endif
+}
+
+// Diagnostic only. No external-method calls, guessed key structures, or privilege changes.
+NSArray<NSString *> *ITAdvancedDiagnostics(void) {
+#if TARGET_OS_SIMULATOR
+    return @[@"Simulator: hardware access not tested"];
+#else
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    void *io = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY | RTLD_LOCAL);
+    if (!io) return @[@"IOKit unavailable; no access tested"];
+    ServiceMatching sm = (ServiceMatching)dlsym(io, "IOServiceMatching");
+    GetMatchingService gs = (GetMatchingService)dlsym(io, "IOServiceGetMatchingService");
+    ReleaseObject release = (ReleaseObject)dlsym(io, "IOObjectRelease");
+    RegistryProperty rp = (RegistryProperty)dlsym(io, "IORegistryEntryCreateCFProperty");
+    typedef kern_return_t (*OpenService)(uint32_t, mach_port_t, uint32_t, uint32_t *);
+    typedef kern_return_t (*CloseService)(uint32_t);
+    OpenService openService = (OpenService)dlsym(io, "IOServiceOpen");
+    CloseService closeService = (CloseService)dlsym(io, "IOServiceClose");
+    if (sm && gs && release) {
+        for (NSString *className in @[@"AppleSMC", @"AppleARMIODevice", @"IOReportHub"]) {
+            CFMutableDictionaryRef query = sm(className.UTF8String);
+            uint32_t service = query ? gs(0, query) : 0;
+            [out addObject:[NSString stringWithFormat:@"%@ registry: %@", className, service ? @"visible" : @"not visible"]];
+            if (!service) continue;
+            if (rp) {
+                for (NSString *key in @[@"Temperature", @"TemperatureSensors", @"SensorKeys", @"IOReportChannels", @"IOReportLegend"]) {
+                    CFTypeRef v = rp(service, (__bridge CFStringRef)key, kCFAllocatorDefault, 0);
+                    if (!v) continue;
+                    CFStringRef type = CFCopyTypeIDDescription(CFGetTypeID(v));
+                    [out addObject:[NSString stringWithFormat:@"%@.%@: %@ present (metadata only)", className, key, (__bridge NSString *)type ?: @"unknown type"]];
+                    if (type) CFRelease(type);
+                    CFRelease(v);
+                }
+            }
+            if ([className isEqualToString:@"AppleSMC"]) {
+                if (!openService || !closeService) {
+                    [out addObject:@"AppleSMC type 0: open/close symbols unavailable"];
+                } else {
+                    uint32_t connection = 0;
+                    kern_return_t kr = openService(service, mach_task_self(), 0, &connection);
+                    [out addObject:[NSString stringWithFormat:@"AppleSMC IOServiceOpen(type=0): 0x%08X (%d), %@", (unsigned int)kr, (int)kr, kr == KERN_SUCCESS && connection ? @"connection opened; sensor access NOT established" : @"no usable connection"]];
+                    if (kr == KERN_SUCCESS && connection) {
+                        kern_return_t closed = closeService(connection);
+                        [out addObject:[NSString stringWithFormat:@"AppleSMC IOServiceClose: 0x%08X (%d)", (unsigned int)closed, (int)closed]];
+                    }
+                }
+            }
+            release(service);
+        }
+    } else { [out addObject:@"Registry lookup symbols unavailable"]; }
+
+    // Experimental descriptor discovery, not a subscription or sample read.
+    // ABI from published macOS examples; no claim of iOS support.
+    void *report = dlopen("/usr/lib/libIOReport.dylib", RTLD_LAZY | RTLD_LOCAL);
+    typedef CFDictionaryRef (*CopyAllChannels)(uint64_t, uint64_t);
+    CopyAllChannels copyAll = report ? (CopyAllChannels)dlsym(report, "IOReportCopyAllChannels") : NULL;
+    if (!copyAll) copyAll = (CopyAllChannels)dlsym(io, "IOReportCopyAllChannels");
+    if (!copyAll) {
+        [out addObject:@"IOReportCopyAllChannels: symbol unavailable"];
+    } else {
+        CFDictionaryRef descriptor = copyAll(0, 0);
+        if (!descriptor) {
+            [out addObject:@"IOReportCopyAllChannels: NULL (no descriptor; reason unknown)"];
+        } else if (CFGetTypeID(descriptor) == CFDictionaryGetTypeID()) {
+            CFTypeRef channels = CFDictionaryGetValue(descriptor, CFSTR("IOReportChannels"));
+            if (channels && CFGetTypeID(channels) == CFArrayGetTypeID()) {
+                [out addObject:[NSString stringWithFormat:@"IOReport: %ld channel descriptors (not measurements)", (long)CFArrayGetCount(channels)]];
+            } else {
+                [out addObject:[NSString stringWithFormat:@"IOReport: dictionary with %ld entries; unrecognized channel layout", (long)CFDictionaryGetCount(descriptor)]];
+            }
+            CFRelease(descriptor);
+        } else {
+            [out addObject:@"IOReport: unexpected descriptor type; ignored"];
+            CFRelease(descriptor);
+        }
+    }
+    if (report) dlclose(report);
+    dlclose(io);
+    [out addObject:@"No CPU/GPU temperature verified by these probes; no SMC key commands or IOReport sample subscriptions attempted."];
+    return out;
 #endif
 }

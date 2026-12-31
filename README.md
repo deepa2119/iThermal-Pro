@@ -1,4 +1,4 @@
-# iThermal Pro 2.0.0 — native iPhone hardware monitor
+# iThermal Pro 2.1.0 — native iPhone hardware monitor
 
 **Status: experimental v2 source. A successful v1 device test established HID and battery candidates, not CPU/GPU readings.** The source targets iOS 17+ and uses SwiftUI, Swift Charts, and a minimal Objective-C bridge. The GitHub Actions workflow builds an unsigned arm64 device IPA; Windows Sideloadly supplies the signature. No physical Mac, paid SDK, jailbreak, privileged entitlements, or Apple credentials in the repository are intended. The app has no networking or analytics.
 
@@ -77,3 +77,6 @@ Open **Sensors**, wait a few seconds and export the inventory CSV. See [device t
 - `bash scripts/build-ipa.sh` generates the Xcode project, compiles the real device target without signing, verifies arm64 iOS Mach-O and bundle structure, and emits the IPA/checksum.
 - Source only, not yet compiled or tested on physical iOS hardware. See [validation report](docs/VALIDATION.md).
 - Review the code before sideloading. No warranty that private interfaces will remain available.
+
+## v2.1 diagnostics
+See [v2.1 diagnostic and device test instructions](docs/V2.1-DIAGNOSTICS.md).

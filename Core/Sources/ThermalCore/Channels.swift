@@ -62,7 +62,7 @@ public enum LoadGuard {
         if thermal != "Nominal" { return "Thermal state is not nominal" }
         if lowPower { return "Low Power Mode is on" }
         guard let batteryLevel, batteryLevel >= 25 else { return "Battery level below 25% or unavailable" }
-        if charging != "Unplugged" { return "Unplug charger for active CPU testing" }
+        if charging != "Unplugged" { return "Unplug charger for active workload testing" }
         if !age.isFinite || age < 0 || age > 3 { return "Sensor sample stale" }
         let battery = sensors.filter { $0.kind == .battery }.compactMap { $0.celsius }
         guard let highestBattery = battery.max() else { return "No valid battery temperature channel" }
@@ -122,5 +122,26 @@ extension CSV {
             }
         }
         return lines.joined(separator: "\n") + "\n"
+    }
+}
+
+/// Observed endpoint minus baseline for the same keyed group. Response is not
+/// proof of physical location, causality, or a CPU/GPU temperature.
+public struct SensorResponse: Identifiable, Sendable {
+    public let id: String
+    public let label: String
+    public let kind: SensorKind
+    public let baseline: Double
+    public let endpoint: Double
+    public var delta: Double { endpoint - baseline }
+
+    public static func compare(baseline: Frame, endpoint: Frame) -> [SensorResponse] {
+        guard endpoint.monotonic > baseline.monotonic else { return [] }
+        return baseline.channels.compactMap { c -> SensorResponse? in
+            guard c.graphable, let start = c.value,
+                  let end = endpoint.value(for: c.id),
+                  SensorRules.plausible(start) != nil, SensorRules.plausible(end) != nil else { return nil }
+            return SensorResponse(id: c.id, label: c.label, kind: c.kind, baseline: start, endpoint: end)
+        }.sorted { abs($0.delta) == abs($1.delta) ? $0.id < $1.id : abs($0.delta) > abs($1.delta) }
     }
 }

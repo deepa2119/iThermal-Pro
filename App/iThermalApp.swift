@@ -86,12 +86,24 @@ struct RootView: View {
                                 Text(item.element).font(.caption.monospaced())
                             }
                         }
-                        Text("Expanded scan checks extra typed temperature events and registry visibility, not privileged access. Standard readings are retained.")
+                        Text("Expanded scan lists visible HID services (inventory only unless typed temperature evidence exists). Standard readings are retained.")
                             .font(.footnote).foregroundStyle(.secondary)
                         Text("Candidates are classified from service names. A valid-looking number does not prove physical sensor placement or scaling.")
                             .font(.footnote).foregroundStyle(.secondary)
                         Button("Export sensor inventory") { prepareExport(monitor.rawCSV(), name: "iThermal-sensors") }
                             .disabled(monitor.latest == nil || monitor.loadRunning)
+                    }
+                    Section("Advanced hardware diagnostics") {
+                        Text("One-shot experimental AppleSMC connection and IOReport descriptor discovery; no sensor commands or samples. Private interfaces may fail or crash.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        Button(monitor.diagnosticRunning ? "Probing…" : "Run advanced diagnostics") {
+                            Task { await monitor.runDiagnostics() }
+                        }.disabled(monitor.diagnosticRunning || monitor.loadRunning || !active)
+                        ForEach(Array(monitor.diagnosticRows.enumerated()), id: \.offset) { row in
+                            Text(row.element).font(.caption.monospaced()).textSelection(.enabled)
+                        }
+                        Button("Export diagnostic report") { prepareExport(monitor.diagnosticCSV(), name: "iThermal-diagnostics") }
+                            .disabled(monitor.diagnosticRows.isEmpty || monitor.diagnosticRunning || monitor.loadRunning)
                     }
                     Section("Per-sensor graphs") {
                         ForEach(monitor.channels.filter { $0.graphable }) { channel in
@@ -138,6 +150,20 @@ struct RootView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     workloadSection
+                    Section("Observed sensor response") {
+                        if monitor.responses.isEmpty {
+                            Text("Complete a CPU or GPU trial to compare actual keyed sensor readings.").foregroundStyle(.secondary)
+                        } else {
+                            Text(monitor.responseLabel).font(.caption)
+                            ForEach(monitor.responses) { response in
+                                LabeledContent(response.label, value: String(format: "%+.2f °C", response.delta))
+                            }
+                            Button("Export response CSV") { prepareExport(monitor.responseCSV(), name: "iThermal-response") }
+                                .disabled(monitor.loadRunning)
+                        }
+                        Text("Sorted by absolute temperature change. Response to load is not proof of CPU/GPU sensor identity.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     benchmarkSection
                     Section("Session statistics") {
                         stats("CPU candidate", key: \.cpu)
@@ -270,14 +296,20 @@ struct RootView: View {
     }
 
     private var workloadSection: some View {
-        Section("Controlled CPU workload") {
+        Section("Controlled workload") {
+            Picker("Workload", selection: $monitor.workload) {
+                Text("CPU").tag("CPU")
+                Text("GPU (Metal)").tag("GPU")
+            }.disabled(monitor.loadRunning)
+            if monitor.workload == "CPU" {
             Picker("Workers", selection: $monitor.workers) {
                 ForEach([1, 2, 3, 4], id: \.self) { Text("\($0)").tag($0) }
             }.disabled(monitor.loadRunning)
+            }
             Picker("Duration", selection: $monitor.duration) {
                 ForEach([15, 30], id: \.self) { Text("\($0) seconds").tag($0) }
             }.disabled(monitor.loadRunning)
-            Text("Short, approximately 50% duty-cycle integer workload per worker; iOS chooses core placement. Does not measure CPU temperature.")
+            Text(monitor.workload == "CPU" ? "Short, approximately 50% duty-cycle integer workload per worker; iOS chooses core placement." : "Finite Metal compute dispatches, one in flight at a time. Use Unmarked cooler for GPU trials. Neither workload measures die temperature.")
                 .font(.footnote).foregroundStyle(.secondary)
             Text("Stops on non-nominal thermal state, low power, stale readings, battery ≥ 40 °C or other hardware candidate ≥ 50 °C. Start unplugged, at ≥25% battery. These are conservative app cutoffs, not Apple limits.")
                 .font(.footnote).foregroundStyle(.secondary)
@@ -289,7 +321,7 @@ struct RootView: View {
                 Button("Stop workload", role: .destructive) { monitor.stopLoad() }
             } else {
                 Button("Start workload") { monitor.startLoad() }
-                    .disabled(!active || monitor.interval != 1 || monitor.expanded)
+                    .disabled(!active || monitor.interval != 1 || monitor.expanded || monitor.diagnosticRunning)
             }
             Text(monitor.loadStatus).font(.footnote).foregroundStyle(.secondary)
             Text("Stop immediately if the phone feels uncomfortable, or moisture appears with a Peltier cooler. Do not defeat iOS protection.")

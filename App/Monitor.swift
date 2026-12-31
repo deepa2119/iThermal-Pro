@@ -12,6 +12,11 @@ struct ProbeResult: Sendable {
 
 enum HardwareProbe {
     private static let queue = DispatchQueue(label: "local.ithermal.sensor", qos: .utility)
+    static func diagnostics() async -> [String] {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: ITAdvancedDiagnostics()) }
+        }
+    }
     static func read(expanded: Bool) async -> ProbeResult {
         await withCheckedContinuation { continuation in
             queue.async {
@@ -68,6 +73,12 @@ final class Monitor: ObservableObject {
     @Published var marker = "Unmarked"
     @Published var keepAwake = false
     @Published var expanded = false
+    @Published private(set) var diagnosticRunning = false
+    @Published private(set) var diagnosticRows: [String] = []
+    @Published private(set) var diagnosticStamp = ""
+    @Published private(set) var responses: [SensorResponse] = []
+    @Published private(set) var responseLabel = ""
+    @Published var workload = "CPU"
     @Published var workers = 1
     @Published var duration = 15
     @Published var selectedChannel = ""
@@ -136,15 +147,44 @@ final class Monitor: ObservableObject {
                                 lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled, age: age, sensors: sensors)
     }
 
+    func runDiagnostics() async {
+        guard !diagnosticRunning, !loadRunning, UIApplication.shared.applicationState == .active else { return }
+        diagnosticRunning = true
+        diagnosticRows = []
+        diagnosticStamp = ISO8601DateFormatter().string(from: Date())
+        diagnosticRows = await HardwareProbe.diagnostics()
+        diagnosticRunning = false
+    }
+
+    func diagnosticCSV() -> String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+        let prefix = [diagnosticStamp, version, UIDevice.current.systemVersion].map(CSV.field)
+        return (["timestamp_utc,app_version,ios_version,result"] + diagnosticRows.map {
+            (prefix + [CSV.field($0)]).joined(separator: ",")
+        }).joined(separator: "\n") + "\n"
+    }
+
+    func responseCSV() -> String {
+        (["workload,channel_id,label,classification,baseline_celsius_candidate,endpoint_celsius_candidate,delta_celsius"] +
+         responses.map { r in
+             [responseLabel, r.id, r.label, r.kind.rawValue, String(r.baseline), String(r.endpoint), String(r.delta)]
+                .map(CSV.field).joined(separator: ",")
+         }).joined(separator: "\n") + "\n"
+    }
+
     func startLoad() {
-        guard !loadRunning, scanActive, UIApplication.shared.applicationState == .active, !paused, !expanded, interval == 1,
+        guard !loadRunning, !diagnosticRunning, scanActive, UIApplication.shared.applicationState == .active, !paused, !expanded, interval == 1,
               (1...4).contains(workers), [15, 30].contains(duration) else {
             loadStatus = "Requires active standard monitoring at 1 second"; return
         }
         if let reason = currentGuard() { loadStatus = reason; return }
         guard let baselineFrame = frames.last else { loadStatus = "Waiting for sensor sample"; return }
         let target = channels.first { $0.id == selectedChannel && $0.graphable && $0.value != nil }
-        let fixedMarker = marker, fixedWorkers = workers, fixedDuration = duration
+        let fixedMarker = marker, fixedWorkers = workers, fixedDuration = duration, fixedWorkload = workload
+        guard fixedWorkload == "CPU" || (fixedWorkload == "GPU" && fixedMarker == "Unmarked") else {
+            loadStatus = "GPU response trial requires Unmarked cooler; CPU-only matched cooler benchmark"; return
+        }
+        responses = []; responseLabel = ""
         if fixedMarker != "Unmarked", target == nil { loadStatus = "Select a valid keyed sensor for the benchmark"; return }
         // Clear this phase as soon as a replacement run starts; aborted runs must not leave stale success.
         if fixedMarker == "Cooler OFF" { offRun = nil }
@@ -155,10 +195,13 @@ final class Monitor: ObservableObject {
         loadRunning = true; loadStart = start
         loadID = UUID().uuidString
         let runID = loadID
-        loadStatus = "Running bounded CPU workload"
+        loadStatus = "Running bounded \(fixedWorkload) workload"
         Task { [weak self] in
             let job = Task.detached(priority: .utility) {
-                await CPUWorkload.run(workers: fixedWorkers, seconds: fixedDuration, start: start, watchdog: guardState)
+                if fixedWorkload == "GPU" {
+                    return await GPUWorkload.run(seconds: fixedDuration, start: start, watchdog: guardState)
+                }
+                return await CPUWorkload.run(workers: fixedWorkers, seconds: fixedDuration, start: start, watchdog: guardState)
             }
             let report = await job.value
             guard let self else { return }
@@ -166,10 +209,15 @@ final class Monitor: ObservableObject {
             let reason = report.reason ?? guardState.reason(now: end) ?? self.currentGuard()
             self.loadRunning = false; self.loadStart = nil; self.watchdog = nil; self.loadID = "Idle"
             if let reason { self.loadStatus = "Stopped: \(reason)"; return }
-            self.loadStatus = "Completed • \(report.operations) iterations • checksum \(String(report.checksum, radix: 16))"
-            guard fixedMarker != "Unmarked", let target else { return }
+            let unit = fixedWorkload == "GPU" ? "GPU dispatches" : "CPU iterations"
+            self.loadStatus = "Completed • \(report.operations) \(unit) • checksum \(String(report.checksum, radix: 16))"
             let endpoint = self.frames.last { $0.load == runID && $0.marker == fixedMarker }
             let elapsed = endpoint.map { $0.monotonic - start } ?? -1
+            if let endpoint, abs(elapsed - Double(fixedDuration)) <= 3, report.operations > 0 {
+                self.responses = SensorResponse.compare(baseline: baselineFrame, endpoint: endpoint)
+                self.responseLabel = "\(fixedWorkload) • \(fixedDuration)s • \(fixedMarker)"
+            }
+            guard fixedMarker != "Unmarked", let target else { return }
             guard let run = BenchmarkRun(channel: target, marker: fixedMarker, workers: fixedWorkers, seconds: fixedDuration,
                 baseline: baselineFrame.value(for: target.id), endpoint: endpoint?.value(for: target.id),
                 elapsed: elapsed, operations: report.operations) else {
@@ -182,7 +230,7 @@ final class Monitor: ObservableObject {
     func stopLoad(_ reason: String = "Stopped by user") { watchdog?.stop(reason) }
     func reset() {
         guard !loadRunning else { return }
-        history.removeAll(); frames.removeAll(); offRun = nil; onRun = nil
+        history.removeAll(); frames.removeAll(); offRun = nil; onRun = nil; responses = []; responseLabel = ""
     }
 
     func rawCSV() -> String {

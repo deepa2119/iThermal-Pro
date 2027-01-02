@@ -15,14 +15,16 @@ final class ThermalCoreTests: XCTestCase {
     }
 
     func testClassificationDoesNotTreatPMUorGPUasCPU() {
-        for name in ["PMU tdie1", "GPU temp", "ISP MTR", "SoC", "Skin CPU"] {
+        for name in ["ISP MTR", "SoC", "Skin CPU"] {
             XCTAssertEqual(SensorRules.classify(name), .other)
         }
         XCTAssertEqual(SensorRules.classify("pACC Temp Sensor0"), .cpu)
         XCTAssertEqual(SensorRules.classify("eACC Temp Sensor1"), .cpu)
         XCTAssertEqual(SensorRules.classify("CPU temperature"), .cpu)
         XCTAssertEqual(SensorRules.classify("gas gauge battery"), .battery)
-        XCTAssertEqual(SensorRules.classify("gas gauge battery tcal"), .other)
+        XCTAssertEqual(SensorRules.classify("gas gauge battery tcal"), .calibration)
+        XCTAssertEqual(SensorRules.classify("PMU tdie1"), .pmu)
+        XCTAssertEqual(SensorRules.classify("GPU temp"), .gpu)
     }
 
     func testCPUReportsActualHottestCandidate() {
